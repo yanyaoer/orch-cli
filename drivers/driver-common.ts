@@ -283,7 +283,21 @@ export const AGY_DEFAULT_MODEL = "gemini-4-argon";
 const AGY_ROLE_EFFORT: Partial<Record<RunSpec["role"], string>> = {
   implementer: "medium",
   verifier: "medium",
+  reviewer: "high",
+  researcher: "high",
 };
+
+// agy print mode has no read-only tool switch (`--mode plan` is a no-op once
+// slash commands are disabled, and without --dangerously-skip-permissions
+// workspace writes still go through). Its permission deny rules do hold, also
+// next to --dangerously-skip-permissions (probed on agy 1.4, 2026-12-13):
+// write_file(*) covers every file tool (write, edit, overwrite), command(*)
+// covers run_command, mcp(*) the user's MCP servers. Read tools and the
+// built-in search_web stay available, so read-only roles keep repo reading
+// and web research. Passed per session via --settings, never saved.
+export const AGY_READ_ONLY_SETTINGS = JSON.stringify({
+  permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] },
+});
 
 export function agyStdinMessage(prompt: string): string {
   return `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`;
@@ -414,13 +428,15 @@ function providerArgv(
   // its default is gpt-6-astra at high thinking, like omp's primary.
 
   if (provider === "agy") {
-    // Second line of defense behind run create's validateRunAgent.
-    if (readOnly || spec.role === "researcher") throw new Error(`agy only supports write-capable roles; refusing role ${spec.role}`);
     const argv = ["agy", "--model", spec.model ?? AGY_DEFAULT_MODEL, "--effort", AGY_ROLE_EFFORT[spec.role] ?? "medium"];
     argv.push("--input-format", "stream-json", "--output-format", "stream-json");
-    // Headless: without it every edit and shell command waits for an approval
-    // that never comes. Write confinement is the same as pi's (none by agy).
+    // Headless: without it every edit and shell command (and, for read-only
+    // roles, reads outside the workspace and URL fetches) waits for an approval
+    // that never comes. Write roles get no write confinement from agy (same as
+    // pi); read-only roles (reviewer, researcher) are held read-only by deny
+    // rules, which win over the skip flag.
     argv.push("--dangerously-skip-permissions", "--disable-slash-commands");
+    if (readOnly) argv.push("--settings", AGY_READ_ONLY_SETTINGS);
     if (roleHasEvidenceDir(spec.role)) argv.push("--add-dir", runEvidenceDir(runDir));
     if (scratchCopies(spec).length > 0) argv.push("--add-dir", spec.scratch_root!);
     if (spec.provider_session_mode === "resume_exact" && spec.provider_session_id) {

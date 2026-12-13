@@ -4,6 +4,10 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Changes
+
+- The `agy` agent takes the `reviewer` and `researcher` roles. agy print mode has no read-only tool switch (`--mode plan` is ignored once slash commands are disabled), so read-only agy runs add `--settings '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}'`: agy's deny rules win over `--dangerously-skip-permissions` and block every file write/edit, shell command and MCP tool, while file reads and agy's built-in `search_web` stay available (probed on agy 1.4 with gemini-4-neon: write, edit and `touch` all denied, worktree clean, web search answered). Both roles run at `--effort high`; no evidence dir, like the other providers. The controller stays claude-only. Before, `run create` rejected agy for any role but implementer/verifier.
+
 ## [0.0.16] - 2026-11-19
 
 ### Changes
