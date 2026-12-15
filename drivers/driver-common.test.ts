@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPrompt,
+  AGY_READ_ONLY_SETTINGS,
   agyStdinMessage,
   buildProviderArgv,
   buildProviderExecutionPlan,
@@ -2040,7 +2041,7 @@ test("pi deepseek keeps high thinking even for medium roles", () => {
   expect(g[g.indexOf("--thinking") + 1]).toBe("medium");
 });
 
-test("agy argv: stream-json in and out, effort by role, evidence dir, exact resume, write roles only", () => {
+test("agy argv: stream-json in and out, effort by role, evidence dir, exact resume, read-only deny rules", () => {
   withoutNativeSchema();
   const verifier = { ...spec("verifier", "agy-v"), provider_session_mode: "ephemeral" as const };
   expect(buildProviderArgv("agy", verifier, "/run", "/worktree")).toEqual([
@@ -2053,7 +2054,23 @@ test("agy argv: stream-json in and out, effort by role, evidence dir, exact resu
   const argv = buildProviderArgv("agy", resumed, "/run", "/worktree");
   expect(argv.slice(0, 3)).toEqual(["agy", "--model", "gemini-3.8-flash"]);
   expect(argv.slice(-2)).toEqual(["--conversation", "conv-1"]);
-  expect(() => buildProviderArgv("agy", spec("reviewer", "agy-r"), "/run", "/worktree")).toThrow("agy only supports write-capable roles");
+  // Write roles carry no deny rules.
+  expect(buildProviderArgv("agy", verifier, "/run", "/worktree")).not.toContain("--settings");
+  expect(buildProviderArgv("agy", spec("implementer", "agy-i"), "/run", "/worktree")).not.toContain("--settings");
+  // Read-only roles: deny every file write, shell command and MCP tool; no evidence dir; high effort.
+  for (const role of ["reviewer", "researcher"] as const) {
+    const ro = buildProviderArgv("agy", { ...spec(role, `agy-${role}`), provider_session_mode: "ephemeral" as const }, "/run", "/worktree");
+    expect(ro).toEqual([
+      "agy", "--model", "gemini-4-argon", "--effort", "high",
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--dangerously-skip-permissions", "--disable-slash-commands",
+      "--settings", AGY_READ_ONLY_SETTINGS,
+    ]);
+    expect(JSON.parse(AGY_READ_ONLY_SETTINGS)).toEqual({ permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] } });
+  }
+  const neon = buildProviderArgv("agy", { ...spec("researcher", "agy-neon"), model: "gemini-4-neon" }, "/run", "/worktree");
+  expect(neon.slice(0, 3)).toEqual(["agy", "--model", "gemini-4-neon"]);
+  expect(() => buildProviderArgv("agy", spec("controller", "agy-c"), "/run", "/worktree")).toThrow("controller role only supports claude provider");
   const line = agyStdinMessage("line one\n\"quoted\"");
   expect(line.endsWith("\n")).toBe(true);
   expect(line.trimEnd().includes("\n")).toBe(false);

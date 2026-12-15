@@ -257,11 +257,9 @@ function validateRunAgent(agent: AgentName, _role: RunRole): void {
   if (_role === "controller" && agent !== "claude") {
     throw new CliError("controller role only supports the claude agent");
   }
-  // agy (Antigravity CLI) has no read-only tool switch in print mode, so it only
-  // takes roles that may write: implementer and verifier.
-  if (agent === "agy" && _role !== "implementer" && _role !== "verifier") {
-    throw new CliError("agy only supports the implementer and verifier roles");
-  }
+  // agy takes every result role: read-only roles (reviewer, researcher) run
+  // under agy permission deny rules (drivers/driver-common.ts
+  // AGY_READ_ONLY_SETTINGS); the controller stays claude-only above.
 }
 
 const RUN_CREATE_FLAGS = [

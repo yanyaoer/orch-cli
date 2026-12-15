@@ -772,23 +772,23 @@ test("run create guards provider session chains: same-task tags only, max 3 runs
   expect(dry.stderr).toContain("already belongs to task tag");
 });
 
-test("run create takes agy only for write roles and accepts omp for any result role", async () => {
+test("run create takes agy for every result role but the controller and accepts omp for any result role", async () => {
   const root = mkdtempSync(join(tmpdir(), "orch-omp-role-test-"));
   const stateHome = join(root, "state");
   const worktree = realpathSync(mkdtempSync(join(root, "worktree-")));
   await initGitWorktree(worktree);
 
   const rejected = await runOrch(
-    ["run", "create", "--mr", "omp-role", "--role", "reviewer", "--agent", "agy", "--tag", "agy-review", "--worktree", worktree, "--dry-run"],
+    ["run", "create", "--mr", "omp-role", "--role", "controller", "--agent", "agy", "--tag", "agy-controller", "--worktree", worktree, "--dry-run"],
     { XDG_STATE_HOME: stateHome },
   );
   expect(rejected.exitCode).toBe(1);
-  expect(rejected.stderr).toContain("agy only supports the implementer and verifier roles");
+  expect(rejected.stderr).toContain("controller role only supports the claude agent");
   // CliError prints the message only, not a stack trace.
   expect(rejected.stderr).not.toContain("    at ");
   expect(existsSync(stateHome)).toBe(false);
 
-  for (const role of ["implementer", "verifier"]) {
+  for (const role of ["implementer", "verifier", "reviewer", "researcher"]) {
     const agy = await runOrch(
       ["run", "create", "--mr", "omp-role", "--role", role, "--agent", "agy", "--tag", `agy-${role}`, "--worktree", worktree, "--dry-run"],
       { XDG_STATE_HOME: stateHome },
