@@ -121,4 +121,4 @@ the same setting. Code, commands, file paths, and identifiers stay as-is.
 Strong model plans (via handoff-pro); tool-capable workers (codex / pi)
 execute; omp (gpt-6-astra at high thinking, quota fallback gemini-3.1-pro)
 covers review / research; claude escalates by role (reviewer opus/high, researcher
-fable/xhigh). orch orchestrates and keeps all run state auditable under XDG_STATE.
+fable/high). orch orchestrates and keeps all run state auditable under XDG_STATE.
