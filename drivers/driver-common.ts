@@ -90,6 +90,14 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
   const verdicts = ROLE_VERDICTS[role];
   const failure = verdicts.find((verdict) => verdict === "failed" || verdict === "fail");
   const required = ROLE_REQUIRED_FIELDS[role];
+  const lxVerifier = role === "verifier" && spec.task_text?.includes("Loopx-Verifier-Result-Rules");
+  let example = ROLE_RESULT_EXAMPLE[role];
+  if (lxVerifier) {
+    // lx checks passed commands against exit 0, even for negative tests.
+    const shape = JSON.parse(example);
+    shape.commands = shape.commands.filter((c: { expected_exit_code?: number }) => !c.expected_exit_code);
+    example = JSON.stringify(shape);
+  }
   return [
     `You are running under orch provider driver: ${provider}.`,
     `Run id: ${spec.run_id}`,
@@ -112,7 +120,7 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
     `Required top-level fields — omitting any of them fails the run: ${required.map((field) => `"${field}"`).join(", ")}.`,
     `It must also include "verdict", exactly one of: ${verdicts.map((verdict) => `"${verdict}"`).join(" | ")}. Never omit "verdict".` +
       (failure ? ` Use "${failure}" when the task could not genuinely be completed; never claim success for ungrounded or partial work.` : ""),
-    `Shape to copy (array items are objects only where shown; findings carry "body", blocking ones also id/severity/file): ${ROLE_RESULT_EXAMPLE[role]}`,
+    `Shape to copy (array items are objects only where shown; findings carry "body", blocking ones also id/severity/file): ${example}`,
     "Do not wrap the JSON in Markdown. Do not create or edit result files in the worktree; return the JSON as your final answer only.",
     ...(role === "implementer"
       ? [
@@ -130,7 +138,9 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
           "Command evidence: orch checks this JSON for consistency but does not re-run your commands, and the controller decides on it, so report every check exactly as it happened: list only commands you actually ran. The validator enforces:",
           `- every ${role === "verifier" ? "commands" : "tests"} entry carries "status": "passed" | "failed" | "skipped"; a check that did not run is "skipped" with "exit_code": null — never exit_code 0.`,
           ...(role === "verifier"
-            ? ['- for a negative test whose expected outcome is a non-zero exit, set "expected_exit_code" to that code; "passed" then means exit_code equals it.']
+            ? [lxVerifier
+                ? '- For auxiliary red/break tests, run an assertion that exits 0 only when the intended failure is reproduced. Check both the child exit code and the specific diagnostic. Record the exact assertion command and its real exit code, and put the child command, exit code and evidence path in summary. Never mask errors, change a required target, or relabel an already executed command.'
+                : '- for a negative test whose expected outcome is a non-zero exit, set "expected_exit_code" to that code; "passed" then means exit_code equals it.']
             : [
                 '- write a negative check so that success exits 0 (e.g. `! cmd`); implementer tests never set a non-zero "expected_exit_code".',
                 '- every test carries "phase": a red check run on the unfixed tree is "before_change" (its failure is expected evidence, and the same cmd must also appear passing as "after_change" — the identical command string; put notes such as the tree, commit or mutation it ran against in "summary", not in "cmd"); everything else is "after_change".',
@@ -139,6 +149,7 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
           ...(role === "verifier"
             ? [
                 '- a verifier "pass" also needs at least one command that actually ran and passed, and may skip a command or acceptance item only when it is marked "optional": true.',
+                '- For "pass", return "blocking_findings": []. For "fail", put each actual blocker in "blocking_findings" with id, severity, file and body. Cite the failed check or missing prerequisite. In each body include separate lines for "class: <category>", "invariant: <requirement>" and "failure_class: <one of defect, env, flake, classifier>". Report missing environment prerequisites as env. Never invent a defect.',
                 '- nit and pre-existing observations go to the optional "non_blocking_findings" (severity "nit" | "pre-existing"); they never change the verdict.',
               ]
             : []),

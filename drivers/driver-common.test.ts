@@ -178,6 +178,18 @@ test("buildWorkerEnv strips node_modules/.bin entries from PATH", () => {
   expect(env.PATH).toBe("/usr/local/bin:/usr/bin");
 });
 
+test("lx verifier prompt separates red tests from required targets and requests structured blockers", () => {
+  const v = spec("verifier", "lx-contract");
+  for (const provider of ["codex", "pi", "agy"]) {
+    const prompt = buildPrompt({ ...v, task_text: "Loopx-Verifier-Result-Rules" }, provider);
+    expect(prompt).toContain("child exit code and the specific diagnostic");
+    expect(prompt).toContain("failure_class:");
+    expect(prompt).toContain('"blocking_findings":[]');
+    expect(prompt).not.toContain('"expected_exit_code":2');
+    expect(buildPrompt(v, provider)).toContain('"expected_exit_code":2');
+  }
+});
+
 test("buildPrompt names schema property and forbids worktree result files", () => {
   const prompt = buildPrompt(spec("reviewer", "review-prompt"), "pi");
   expect(prompt).toContain('"schema": "orch.result/reviewer/v1"');
