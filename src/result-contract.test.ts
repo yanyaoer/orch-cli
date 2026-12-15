@@ -76,7 +76,7 @@ const STRICT_SAMPLES: Record<RunRole, Record<string, unknown>> = {
   verifier: {
     schema: "orch.result/verifier/v1", run_id: "verifier-1", verdict: "pass", verifies_run_id: "impl-1",
     commands: [{ cmd: "x --bad", exit_code: 2, status: "passed", summary: "rejected", expected_exit_code: 2, optional: null }],
-    acceptance: [{ id: "AC1", status: "met", evidence: "seen", optional: null }], non_blocking_findings: null,
+    acceptance: [{ id: "AC1", status: "met", evidence: "seen", optional: null }], blocking_findings: [], non_blocking_findings: null,
   },
 };
 
@@ -121,6 +121,17 @@ test("a red check fails before the change only when the same cmd passed after it
   expect(validateRoleResult("verifier", { ...(stripNulls(STRICT_SAMPLES.verifier) as object), commands: [{ cmd: "x", exit_code: 0, status: "passed", summary: "s", phase: "after_change" }] }).errors).toContain("commands[0].phase is only for implementer tests");
   // The repair gate agrees: a proven red check does not block keeping "completed".
   expect(repairPreservesVerdict(JSON.stringify(STRICT_SAMPLES.implementer), impl as unknown as RoleResult, spec("implementer"))).toBe(true);
+});
+
+test("verifier accepts structured blockers on failure and rejects contradictory passes", () => {
+  const blocker = { id: "F1", severity: "high", file: "a.ts:1", body: "class: bounds\ninvariant: index must be in range\nfailure_class: defect" };
+  const failed = { ...STRICT_SAMPLES.verifier, verdict: "fail", blocking_findings: [blocker] };
+  expect(fits(roleJsonSchema("verifier"), failed)).toEqual([]);
+  expect(validateRoleResult("verifier", stripNulls(failed)).ok).toBe(true);
+  expect(validateRoleResult("verifier", stripNulls({ ...failed, verdict: "pass" })).ok).toBe(false);
+  expect(validateRoleResult("verifier", stripNulls({ ...failed, blocking_findings: [{ ...blocker, body: "" }] })).ok).toBe(false);
+  const { blocking_findings, ...legacy } = failed;
+  expect(validateRoleResult("verifier", stripNulls(legacy)).ok).toBe(true);
 });
 
 test("verifier non_blocking_findings is optional, validated, and never affects the verdict", () => {
