@@ -243,6 +243,7 @@ export interface VerifierResult {
   acceptance: AcceptanceResult[];
   // Nit / pre-existing observations. Recorded for the controller, never part
   // of the verdict (a defect that should block is a failed check instead).
+  blocking_findings?: ReviewerResult["blocking_findings"];
   non_blocking_findings?: ReviewerResult["non_blocking_findings"];
 }
 

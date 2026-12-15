@@ -90,6 +90,14 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
   const verdicts = ROLE_VERDICTS[role];
   const failure = verdicts.find((verdict) => verdict === "failed" || verdict === "fail");
   const required = ROLE_REQUIRED_FIELDS[role];
+  const lxVerifier = role === "verifier" && spec.task_text?.includes("Loopx-Verifier-Result-Rules");
+  let example = ROLE_RESULT_EXAMPLE[role];
+  if (lxVerifier) {
+    // lx checks passed commands against exit 0, even for negative tests.
+    const shape = JSON.parse(example);
+    shape.commands = shape.commands.filter((c: { expected_exit_code?: number }) => !c.expected_exit_code);
+    example = JSON.stringify(shape);
+  }
   return [
     `You are running under orch provider driver: ${provider}.`,
     `Run id: ${spec.run_id}`,
@@ -112,7 +120,7 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
     `Required top-level fields — omitting any of them fails the run: ${required.map((field) => `"${field}"`).join(", ")}.`,
     `It must also include "verdict", exactly one of: ${verdicts.map((verdict) => `"${verdict}"`).join(" | ")}. Never omit "verdict".` +
       (failure ? ` Use "${failure}" when the task could not genuinely be completed; never claim success for ungrounded or partial work.` : ""),
-    `Shape to copy (array items are objects only where shown; findings carry "body", blocking ones also id/severity/file): ${ROLE_RESULT_EXAMPLE[role]}`,
+    `Shape to copy (array items are objects only where shown; findings carry "body", blocking ones also id/severity/file): ${example}`,
     "Do not wrap the JSON in Markdown. Do not create or edit result files in the worktree; return the JSON as your final answer only.",
     ...(role === "implementer"
       ? [
@@ -130,7 +138,9 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
           "Command evidence: orch checks this JSON for consistency but does not re-run your commands, and the controller decides on it, so report every check exactly as it happened: list only commands you actually ran. The validator enforces:",
           `- every ${role === "verifier" ? "commands" : "tests"} entry carries "status": "passed" | "failed" | "skipped"; a check that did not run is "skipped" with "exit_code": null — never exit_code 0.`,
           ...(role === "verifier"
-            ? ['- for a negative test whose expected outcome is a non-zero exit, set "expected_exit_code" to that code; "passed" then means exit_code equals it.']
+            ? [lxVerifier
+                ? '- For auxiliary red/break tests, run an assertion that exits 0 only when the intended failure is reproduced. Check both the child exit code and the specific diagnostic. Record the exact assertion command and its real exit code, and put the child command, exit code and evidence path in summary. Never mask errors, change a required target, or relabel an already executed command.'
+                : '- for a negative test whose expected outcome is a non-zero exit, set "expected_exit_code" to that code; "passed" then means exit_code equals it.']
             : [
                 '- write a negative check so that success exits 0 (e.g. `! cmd`); implementer tests never set a non-zero "expected_exit_code".',
                 '- every test carries "phase": a red check run on the unfixed tree is "before_change" (its failure is expected evidence, and the same cmd must also appear passing as "after_change" — the identical command string; put notes such as the tree, commit or mutation it ran against in "summary", not in "cmd"); everything else is "after_change".',
@@ -139,6 +149,7 @@ export function buildPrompt(spec: RunSpec, provider: string, runDir?: string): s
           ...(role === "verifier"
             ? [
                 '- a verifier "pass" also needs at least one command that actually ran and passed, and may skip a command or acceptance item only when it is marked "optional": true.',
+                '- For "pass", return "blocking_findings": []. For "fail", put each actual blocker in "blocking_findings" with id, severity, file and body. Cite the failed check or missing prerequisite. In each body include separate lines for "class: <category>", "invariant: <requirement>" and "failure_class: <one of defect, env, flake, classifier>". Report missing environment prerequisites as env. Never invent a defect.',
                 '- nit and pre-existing observations go to the optional "non_blocking_findings" (severity "nit" | "pre-existing"); they never change the verdict.',
               ]
             : []),
@@ -277,7 +288,7 @@ const PI_ROLE_THINKING: Partial<Record<RunSpec["role"], string>> = {
 };
 // deepseek only reasons at high and above, so a medium role default would make
 // it a non-reasoning worker; it keeps high (user 2026-11-02).
-function piThinking(spec: RunSpec, model: string): string {
+export function piThinking(spec: Pick<RunSpec, "role" | "effort">, model: string): string {
   const level = spec.effort ?? PI_ROLE_THINKING[spec.role] ?? PI_THINKING;
   return /deepseek/i.test(model) && level !== "xhigh" && level !== "max" ? "high" : level;
 }
@@ -294,7 +305,21 @@ export const AGY_DEFAULT_MODEL = "gemini-4-argon";
 const AGY_ROLE_EFFORT: Partial<Record<RunSpec["role"], string>> = {
   implementer: "medium",
   verifier: "medium",
+  reviewer: "high",
+  researcher: "high",
 };
+
+// agy print mode has no read-only tool switch (`--mode plan` is a no-op once
+// slash commands are disabled, and without --dangerously-skip-permissions
+// workspace writes still go through). Its permission deny rules do hold, also
+// next to --dangerously-skip-permissions (probed on agy 1.4, 2026-12-13):
+// write_file(*) covers every file tool (write, edit, overwrite), command(*)
+// covers run_command, mcp(*) the user's MCP servers. Read tools and the
+// built-in search_web stay available, so read-only roles keep repo reading
+// and web research. Passed per session via --settings, never saved.
+export const AGY_READ_ONLY_SETTINGS = JSON.stringify({
+  permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] },
+});
 
 export function agyStdinMessage(prompt: string): string {
   return `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`;
@@ -456,13 +481,15 @@ function providerArgv(
   // its default is gpt-6-astra at high thinking, like omp's primary.
 
   if (provider === "agy") {
-    // Second line of defense behind run create's validateRunAgent.
-    if (readOnly || spec.role === "researcher") throw new Error(`agy only supports write-capable roles; refusing role ${spec.role}`);
     const argv = ["agy", "--model", spec.model ?? AGY_DEFAULT_MODEL, "--effort", spec.effort ?? AGY_ROLE_EFFORT[spec.role] ?? "medium"];
     argv.push("--input-format", "stream-json", "--output-format", "stream-json");
-    // Headless: without it every edit and shell command waits for an approval
-    // that never comes. Write confinement is the same as pi's (none by agy).
+    // Headless: without it every edit and shell command (and, for read-only
+    // roles, reads outside the workspace and URL fetches) waits for an approval
+    // that never comes. Write roles get no write confinement from agy (same as
+    // pi); read-only roles (reviewer, researcher) are held read-only by deny
+    // rules, which win over the skip flag.
     argv.push("--dangerously-skip-permissions", "--disable-slash-commands");
+    if (readOnly) argv.push("--settings", AGY_READ_ONLY_SETTINGS);
     if (roleHasEvidenceDir(spec.role)) argv.push("--add-dir", runEvidenceDir(runDir));
     if (scratchCopies(spec).length > 0) argv.push("--add-dir", spec.scratch_root!);
     if (spec.provider_session_mode === "resume_exact" && spec.provider_session_id) {
@@ -564,6 +591,7 @@ function providerArgv(
     const evidenceFlags = [
       ...(roleHasEvidenceDir(spec.role) ? ["--add-dir", runEvidenceDir(runDir)] : []),
       ...(scratchCopies(spec).length > 0 ? ["--add-dir", spec.scratch_root!] : []),
+      ...(!readOnly && !externalSandbox ? codexToolCacheDirs().flatMap((dir) => ["--add-dir", dir]) : []),
     ];
     if (spec.provider_session_mode === "resume_exact" && spec.provider_session_id) {
       // `codex exec resume` has no --sandbox flag (exit 2 if passed); the
@@ -598,6 +626,33 @@ function providerArgv(
   }
   if (spec.provider_session_name) argv.push("--name", spec.provider_session_name);
   return argv;
+}
+
+// Tool homes a write-role codex run must write under its native
+// workspace-write sandbox, which otherwise leaves $HOME read-only: Gradle takes
+// its wrapper/daemon locks in GRADLE_USER_HOME (default ~/.gradle), so every
+// Android target failed "lock creation denied" (2026-11-18 !1105 verifier r4).
+// Pure (dry-run creates nothing); runProviderDriver creates them before a codex
+// launch so a first Gradle run on a fresh host works too.
+// Also ~/.android (the Android Gradle plugin creates the debug keystore there)
+// and ~/.m2 (Robolectric resolves its android-all jars into ~/.m2/repository):
+// both failed read-only in !1146 verifier r1 after the ~/.gradle fix.
+export function codexToolCacheDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env.HOME?.trim() ?? "";
+  const gradle = env.GRADLE_USER_HOME?.trim() || (home ? `${home}/.gradle` : "");
+  const dirs = [gradle, ...(home ? [`${home}/.android`, `${home}/.m2`] : [])];
+  return dirs.filter((dir) => dir.startsWith("/"));
+}
+
+function ensureCodexToolCacheDirs(spec: RunSpec): void {
+  if (isReadOnlyRole(spec.role)) return;
+  for (const dir of codexToolCacheDirs()) {
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch (error) {
+      process.stderr.write(`orch: could not create codex tool cache dir ${dir}: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
 }
 
 function tryParseJson(text: string): unknown | null {
@@ -1219,7 +1274,8 @@ export function repairPreservesVerdict(previous: string, result: RoleResult, spe
       if (success && obj && typeof obj.verdict === "string") {
         if (Array.isArray(obj.blocking_findings) && obj.blocking_findings.length) return false;
         for (const field of ["tests", "commands"]) {
-          if (Array.isArray(obj[field]) && obj[field].some((entry: any, _index: number, all: unknown[]) => entry && !isRepairableRedCheck(entry, all) && (
+          const entries = obj[field];
+          if (Array.isArray(entries) && entries.some((entry: any, _index: number, all: unknown[]) => entry && !isRepairableRedCheck(entry, all) && (
             commandOutcome(entry) === "failed" ||
             (typeof entry.exit_code === "number" && entry.exit_code !== (entry.expected_exit_code ?? 0)) ||
             (spec.role === "verifier" && entry.status === "skipped" && entry.optional !== true)
@@ -1792,7 +1848,7 @@ function buildProviderExecutionPlanBase(ctx: ExecutionContext): ProviderExecutio
   };
 }
 
-// ---- In-run resume after a transient API error (claude only) ----
+// ---- In-run resume after a transient API error (claude, pi) ----
 // A claude run that ends on a network/overload API error after its own request
 // retries is not a failed task: the session is persisted (fresh_persistent /
 // resume_exact) and the worktree still holds the work. The driver resumes the
@@ -1870,6 +1926,47 @@ function fileSize(path: string): number {
   return existsSync(path) ? readFileSync(path).length : 0;
 }
 
+// pi (and omp, same stream) report a failed model request on the assistant
+// message: `stopReason: "error"` + `errorMessage`, after pi's own retries
+// (`auto_retry_*`, settings.json retry) gave up. The process still exits 0, so
+// without this the run is "failed: no valid result" and reruns from zero
+// (2026-11-18 !1105 verifier r3: 40 min of suites lost to "Upstream error").
+const PI_RESUME_TRANSIENT = new RegExp(
+  `${API_RESUME_TRANSIENT.source}|Upstream error|Request timed out|fetch failed|network|\\bstream (?:closed|ended|error)|rate limit|\\b(?:500|502|503|504|529)\\b|Service Unavailable|Bad Gateway|Gateway Timeout|Internal Server Error`,
+  "i",
+);
+const PI_RESUME_NOT_TRANSIENT = new RegExp(
+  `${API_RESUME_NOT_TRANSIENT.source}|quota|insufficient|invalid api key|unauthori[sz]ed|\\b(?:401|403)\\b|forbidden|context (?:length|window)|too long|No models match|model .*not (?:found|exist)`,
+  "i",
+);
+
+// Classifies one pi segment's native output: the last assistant message decides.
+export function piResumeVerdict(segment: string): ApiResumeVerdict {
+  let last: Record<string, any> | null = null;
+  let turns = 0;
+  for (const line of segment.split(/\r?\n/)) {
+    if (!line.includes('"assistant"')) continue;
+    try {
+      const obj = JSON.parse(line);
+      if (obj?.type === "turn_end") turns++;
+      if ((obj?.type === "message_end" || obj?.type === "turn_end") && obj.message?.role === "assistant") last = obj.message;
+    } catch {
+      // partial or non-JSON line
+    }
+  }
+  const base = { num_turns: turns || null, cost_usd: null };
+  if (!last) return { resumable: false, error: null, reason: "no_result", ...base };
+  if (last.stopReason !== "error") return { resumable: false, error: null, reason: "no_error", ...base };
+  const error = (typeof last.errorMessage === "string" ? last.errorMessage : "").slice(0, 300) || null;
+  if (!error || PI_RESUME_NOT_TRANSIENT.test(error) || !PI_RESUME_TRANSIENT.test(error)) {
+    return { resumable: false, error, reason: "not_transient", ...base };
+  }
+  return { resumable: true, error, reason: null, ...base };
+}
+
+// Providers whose sessions the driver resumes in-run after a transient API error.
+const API_RESUME_PROVIDERS: ReadonlySet<AgentName> = new Set(["claude", "pi"]);
+
 // Runs after the first provider exit; returns the exit code of the last segment.
 async function resumeOnApiError(input: {
   provider: AgentName;
@@ -1881,13 +1978,14 @@ async function resumeOnApiError(input: {
 }): Promise<number> {
   const { provider, spec, runDir, worktree } = input;
   let code = input.firstCode;
-  if (provider !== "claude" || spec.provider_session_mode === "ephemeral") return code;
+  if (!API_RESUME_PROVIDERS.has(provider) || spec.provider_session_mode === "ephemeral") return code;
+  const classify = provider === "pi" ? piResumeVerdict : apiResumeVerdict;
   const max = envInt("ORCH_API_RESUME_MAX", API_RESUME_MAX_DEFAULT);
   const delaySec = envInt("ORCH_API_RESUME_DELAY_SEC", API_RESUME_DELAY_SEC_DEFAULT);
   const nativePath = `${runDir}/native.jsonl`;
   let segmentStart = input.firstSegmentStart;
   for (let attempt = 1; ; attempt++) {
-    const verdict = apiResumeVerdict(readFrom(nativePath, segmentStart));
+    const verdict = classify(readFrom(nativePath, segmentStart));
     if (!verdict.resumable) {
       // Only a stop that follows a resume (or a lost session) is worth a record;
       // a run that simply succeeded or failed for another reason stays as-is.
@@ -1919,7 +2017,7 @@ async function resumeOnApiError(input: {
       prev_num_turns: verdict.num_turns,
       prev_cost_usd: verdict.cost_usd,
     });
-    process.stderr.write(`orch: claude ended on a transient API error (${verdict.error}); resuming session ${sessionId} in ${delaySec}s (attempt ${attempt}/${max})\n`);
+    process.stderr.write(`orch: ${provider} ended on a transient API error (${verdict.error}); resuming session ${sessionId} in ${delaySec}s (attempt ${attempt}/${max})\n`);
     await sleep(delaySec * 1000);
     const resumeSpec: RunSpec = { ...spec, provider_session_mode: "resume_exact", provider_session_id: sessionId, provider_session_name: null };
     let plan: ProviderExecutionPlan;
@@ -1996,11 +2094,22 @@ async function continueOnMissingResult(input: {
     // Why this segment does not get a continuation; null: it does.
     let reason: string | null = null;
     let finalTurn = "";
-    if (code !== 0 || providerFailed(runDir)) reason = "provider_failed";
-    else if (extractResultWithCoercionsFromRunDir(runDir, spec)) reason = "result_delivered";
+    const native = existsSync(nativePath) ? readFileSync(nativePath, "utf8").trimEnd() : "";
+    // An exit code of zero alone cannot distinguish a finished turn from
+    // a truncated stream. Require a successful terminal envelope with text.
+    let last;
+    try {
+      last = JSON.parse(native.slice(native.lastIndexOf("\n") + 1));
+    } catch {
+      last = null;
+    }
+    if (code !== 0 || last?.is_error === true) reason = "provider_failed";
+    else if (last?.type !== "result" || last.subtype !== "success" || last.is_error !== false) reason = "no_success_envelope";
     else {
       const answer = effectiveFinalAnswer(runDir, spec);
-      if (answer && looksLikeResultAttempt(answer.text, spec)) reason = "result_attempt";
+      if (!answer?.text.trim()) reason = "empty_result";
+      else if (extractResultWithCoercionsFromText(answer.text, spec)) reason = "result_delivered";
+      else if (looksLikeResultAttempt(answer.text, spec)) reason = "result_attempt";
       finalTurn = compactCoercionValue(answer?.text ?? "");
     }
     if (reason) {
@@ -2014,7 +2123,7 @@ async function continueOnMissingResult(input: {
     }
     const sessionId =
       (spec.provider_session_mode === "resume_exact" ? spec.provider_session_id : null) ??
-      normalizeNativeText(readFileSync(nativePath, "utf8")).find((event) => event.kind === "session")?.session_id ??
+      normalizeNativeText(native).find((event) => event.kind === "session")?.session_id ??
       null;
     if (!sessionId) {
       appendDriverEvent(runDir, { type: "auto_continue_stopped", attempt: attempt - 1, reason: "no_session_id", exit_code: code });
@@ -2047,6 +2156,7 @@ export async function runProviderDriver(provider: AgentName, argv: string[]): Pr
 
   const prompt = buildPrompt(spec, provider, args.runDir);
   if (provider === "codex" && nativeSchemaEnabled()) writeResultSchemaFile(args.runDir, spec);
+  if (provider === "codex") ensureCodexToolCacheDirs(spec);
   if (provider === "codex" && spec.provider_session_mode === "resume_exact" && spec.provider_session_id) {
     const baseline = readCodexBaseline(spec.provider_session_id);
     if (baseline) writeFileSync(codexBaselinePath(args.runDir), `${JSON.stringify(baseline)}\n`, "utf8");

@@ -930,7 +930,7 @@ export function topicHelp(topic: HelpTopic): string {
         "A useful task file includes:",
         "  - Goal: the concrete change, review, or verification to perform",
         "  - Role: implementer writes code, reviewer audits an existing run, verifier executes checks",
-        "  - Agent: codex, claude, pi, omp, or agy (implementer/verifier only), the headless provider driver that will execute the task",
+        "  - Agent: codex, claude, pi, omp, or agy, the headless provider driver that will execute the task",
         "    (omp = oh-my-pi: gpt-6-astra by default with quota fallback to gemini-3.1-pro)",
         "  - Worktree: the absolute or relative repository checkout where commands should run",
         "  - Constraints: inline the relevant ADR/spec excerpts that bound the solution",

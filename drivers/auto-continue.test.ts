@@ -176,6 +176,13 @@ test("a continuation cut off by a transient API error is resumed, then delivers"
   expect(events(runDir).filter((e) => e.type === "api_resume")).toEqual([expect.objectContaining({ attempt: 1 })]);
 });
 
+test("empty or interrupted turns never start a continuation", async () => {
+  for (const turn of [[init], [init, result(" ")], [init, { type: "assistant", message: { content: [{ type: "text", text: REPORT }] } }]]) {
+    const { runDir } = await drive([turn, [init, result(research)]]);
+    expect(events(runDir).some((e) => e.type === "auto_continue")).toBe(false);
+  }
+});
+
 test("a failed provider is not continued", async () => {
   const { argv } = await drive([[init, { type: "result", subtype: "error_during_execution", is_error: true, result: "boom", session_id: SID }]]);
   expect(argv).toHaveLength(1);

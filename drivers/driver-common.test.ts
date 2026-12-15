@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPrompt,
+  AGY_READ_ONLY_SETTINGS,
   agyStdinMessage,
   buildProviderArgv,
   buildProviderExecutionPlan,
@@ -27,6 +28,7 @@ import {
   runProviderDriver,
   ORCH_RUN_EVIDENCE_DIR_ENV,
   SEATBELT_ENV_MARKER,
+  codexToolCacheDirs,
 } from "./driver-common.ts";
 import type { AgentName, RunSpec } from "../src/types.ts";
 
@@ -179,6 +181,18 @@ test("buildWorkerEnv strips node_modules/.bin entries from PATH", () => {
   expect(env.PATH).toBe("/usr/local/bin:/usr/bin");
 });
 
+test("lx verifier prompt separates red tests from required targets and requests structured blockers", () => {
+  const v = spec("verifier", "lx-contract");
+  for (const provider of ["codex", "pi", "agy"]) {
+    const prompt = buildPrompt({ ...v, task_text: "Loopx-Verifier-Result-Rules" }, provider);
+    expect(prompt).toContain("child exit code and the specific diagnostic");
+    expect(prompt).toContain("failure_class:");
+    expect(prompt).toContain('"blocking_findings":[]');
+    expect(prompt).not.toContain('"expected_exit_code":2');
+    expect(buildPrompt(v, provider)).toContain('"expected_exit_code":2');
+  }
+});
+
 test("buildPrompt names schema property and forbids worktree result files", () => {
   const prompt = buildPrompt(spec("reviewer", "review-prompt"), "pi");
   expect(prompt).toContain('"schema": "orch.result/reviewer/v1"');
@@ -278,6 +292,7 @@ test("buildProviderArgv keeps defaults fresh and only resumes exact sessions", (
     "workspace-write",
     "--add-dir",
     "/run/evidence",
+    ...codexToolCacheDirs().flatMap((dir) => ["--add-dir", dir]),
     "-",
   ]);
   expect(buildProviderArgv("pi", { ...base, provider_session_mode: "ephemeral" }, "/run", "/worktree")).toEqual([
@@ -332,7 +347,7 @@ test("buildProviderArgv keeps defaults fresh and only resumes exact sessions", (
       "/run",
       "/worktree",
     ),
-  ).toEqual(["codex", "exec", "--sandbox", "workspace-write", "--add-dir", "/run/evidence", "resume", "--json", "--output-last-message", "/run/last_message.txt", "-c", 'service_tier="default"', "thread-123", "-"]);
+  ).toEqual(["codex", "exec", "--sandbox", "workspace-write", "--add-dir", "/run/evidence", ...codexToolCacheDirs().flatMap((dir) => ["--add-dir", dir]), "resume", "--json", "--output-last-message", "/run/last_message.txt", "-c", 'service_tier="default"', "thread-123", "-"]);
   expect(
     buildProviderArgv(
       "pi",
@@ -1854,7 +1869,7 @@ test("latest Pi answer wins; invalid final cannot resurrect earlier valid JSON o
   const lines = [piAnswer("I will inspect first"), piAnswer(JSON.stringify(deliveryResult)),
     { type: "tool_execution_end", result: { content: [{ type: "text", text: JSON.stringify(deliveryResult) }] } },
     piAnswer(final)];
-  writeFileSync(join(dir, "native.jsonl"), lines.map(JSON.stringify).join("\n"));
+  writeFileSync(join(dir, "native.jsonl"), lines.map((line) => JSON.stringify(line)).join("\n"));
   writeFileSync(join(dir, "last_message.txt"), JSON.stringify(deliveryResult));
   expect(rawResultText(dir)).toBe(final);
   expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
@@ -1873,11 +1888,11 @@ test("provider failed terminal invalidates valid-looking answer; repair attempts
   for (const ending of [piAnswer("", "error"), piAnswer("", "aborted"), { type: "turn.failed" },
     { type: "result", is_error: true, result: JSON.stringify(deliveryResult) }]) {
     const dir = tempDir();
-    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), ending].map(JSON.stringify).join("\n"));
+    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), ending].map((line) => JSON.stringify(line)).join("\n"));
     expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
   }
   const dir = tempDir();
-  writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), { type: "orch_result_repair", attempt: 1 }].map(JSON.stringify).join("\n"));
+  writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), { type: "orch_result_repair", attempt: 1 }].map((line) => JSON.stringify(line)).join("\n"));
   writeFileSync(join(dir, "last_message.txt"), JSON.stringify(deliveryResult));
   expect(rawResultText(dir)).toBeNull();
   expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
@@ -1924,7 +1939,7 @@ test("format repair cannot delete failed checks while retaining a success verdic
 test("empty Pi message or terminal snapshot cannot retain an earlier result", () => {
   for (const final of [piAnswer(""), { type: "turn_end", message: piAnswer("").message }, { type: "agent_end", messages: [piAnswer("").message] }, { type: "agent_end", messages: [] }]) {
     const dir = tempDir();
-    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), final].map(JSON.stringify).join("\n"));
+    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), final].map((line) => JSON.stringify(line)).join("\n"));
     expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
   }
 });
@@ -1948,7 +1963,7 @@ test("an incomplete latest assistant cannot revive a completed earlier answer", 
   for (const tail of [{ type: "message_start", message: { role: "assistant" } },
     { type: "item.started", item: { type: "agent_message", text: JSON.stringify(deliveryResult) } }]) {
     const dir = tempDir();
-    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), tail].map(JSON.stringify).join("\n"));
+    writeFileSync(join(dir, "native.jsonl"), [piAnswer(JSON.stringify(deliveryResult)), tail].map((line) => JSON.stringify(line)).join("\n"));
     expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
   }
 });
@@ -1961,7 +1976,7 @@ test("native envelopes without an answer ignore stale files and repair tool-shap
     const dir = tempDir();
     mkdirSync(join(dir, "scratch"));
     writeFileSync(join(dir, "scratch/last_message.txt"), JSON.stringify(deliveryResult));
-    writeFileSync(join(dir, "native.jsonl"), lines.map(JSON.stringify).join("\n"));
+    writeFileSync(join(dir, "native.jsonl"), lines.map((line) => JSON.stringify(line)).join("\n"));
     expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
   }
 });
@@ -1972,7 +1987,7 @@ test("Claude missing or malformed terminal text invalidates earlier success", ()
     writeFileSync(join(dir, "native.jsonl"), [
       { type: "assistant", message: { content: [{ type: "text", text: JSON.stringify(deliveryResult) }] } },
       { type: "result", subtype: "success", is_error: false, ...ending },
-    ].map(JSON.stringify).join("\n"));
+    ].map((line) => JSON.stringify(line)).join("\n"));
     writeFileSync(join(dir, "last_message.txt"), JSON.stringify(deliveryResult));
     expect(extractResultFromRunDir(dir, spec("reviewer", "delivery"))).toBeNull();
     expect(rawResultText(dir)).toBeNull();
@@ -2042,7 +2057,7 @@ test("pi deepseek keeps high thinking even for medium roles", () => {
   expect(g[g.indexOf("--thinking") + 1]).toBe("medium");
 });
 
-test("agy argv: stream-json in and out, effort by role, evidence dir, exact resume, write roles only", () => {
+test("agy argv: stream-json in and out, effort by role, evidence dir, exact resume, read-only deny rules", () => {
   withoutNativeSchema();
   const verifier = { ...spec("verifier", "agy-v"), provider_session_mode: "ephemeral" as const };
   expect(buildProviderArgv("agy", verifier, "/run", "/worktree")).toEqual([
@@ -2055,7 +2070,23 @@ test("agy argv: stream-json in and out, effort by role, evidence dir, exact resu
   const argv = buildProviderArgv("agy", resumed, "/run", "/worktree");
   expect(argv.slice(0, 3)).toEqual(["agy", "--model", "gemini-3.8-flash"]);
   expect(argv.slice(-2)).toEqual(["--conversation", "conv-1"]);
-  expect(() => buildProviderArgv("agy", spec("reviewer", "agy-r"), "/run", "/worktree")).toThrow("agy only supports write-capable roles");
+  // Write roles carry no deny rules.
+  expect(buildProviderArgv("agy", verifier, "/run", "/worktree")).not.toContain("--settings");
+  expect(buildProviderArgv("agy", spec("implementer", "agy-i"), "/run", "/worktree")).not.toContain("--settings");
+  // Read-only roles: deny every file write, shell command and MCP tool; no evidence dir; high effort.
+  for (const role of ["reviewer", "researcher"] as const) {
+    const ro = buildProviderArgv("agy", { ...spec(role, `agy-${role}`), provider_session_mode: "ephemeral" as const }, "/run", "/worktree");
+    expect(ro).toEqual([
+      "agy", "--model", "gemini-4-argon", "--effort", "high",
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      "--dangerously-skip-permissions", "--disable-slash-commands",
+      "--settings", AGY_READ_ONLY_SETTINGS,
+    ]);
+    expect(JSON.parse(AGY_READ_ONLY_SETTINGS)).toEqual({ permissions: { deny: ["write_file(*)", "command(*)", "mcp(*)"] } });
+  }
+  const neon = buildProviderArgv("agy", { ...spec("researcher", "agy-neon"), model: "gemini-4-neon" }, "/run", "/worktree");
+  expect(neon.slice(0, 3)).toEqual(["agy", "--model", "gemini-4-neon"]);
+  expect(() => buildProviderArgv("agy", spec("controller", "agy-c"), "/run", "/worktree")).toThrow("controller role only supports claude provider");
   const line = agyStdinMessage("line one\n\"quoted\"");
   expect(line.endsWith("\n")).toBe(true);
   expect(line.trimEnd().includes("\n")).toBe(false);
@@ -2099,4 +2130,24 @@ test("built-in effort and model helpers mirror the argv builders", () => {
   expect(providerTakesEffort("claude")).toBe(true);
   expect(providerTakesEffort("codex")).toBe(false);
   expect(providerTakesEffort("omp")).toBe(false);
+});
+
+test("codexToolCacheDirs: GRADLE_USER_HOME wins, else ~/.gradle; relative or unknown homes add nothing", () => {
+  expect(codexToolCacheDirs({ HOME: "/home/a" })).toEqual(["/home/a/.gradle", "/home/a/.android", "/home/a/.m2"]);
+  expect(codexToolCacheDirs({ HOME: "/home/a", GRADLE_USER_HOME: "/cache/gradle" })).toEqual(["/cache/gradle", "/home/a/.android", "/home/a/.m2"]);
+  expect(codexToolCacheDirs({ HOME: "/home/a", GRADLE_USER_HOME: "  " })).toEqual(["/home/a/.gradle", "/home/a/.android", "/home/a/.m2"]);
+  expect(codexToolCacheDirs({ GRADLE_USER_HOME: "relative/gradle" })).toEqual([]);
+  expect(codexToolCacheDirs({ HOME: "relative", GRADLE_USER_HOME: "/cache/gradle" })).toEqual(["/cache/gradle"]);
+  expect(codexToolCacheDirs({})).toEqual([]);
+});
+
+test("codex: only write roles get the tool cache dirs", () => {
+  const dirs = codexToolCacheDirs();
+  expect(dirs.length).toBeGreaterThan(0);
+  const verifier = buildProviderArgv("codex", spec("verifier", "cache-v"), "/run", "/worktree");
+  const reviewer = buildProviderArgv("codex", spec("reviewer", "cache-r"), "/run", "/worktree");
+  for (const dir of dirs) {
+    expect(verifier).toContain(dir);
+    expect(reviewer).not.toContain(dir);
+  }
 });
