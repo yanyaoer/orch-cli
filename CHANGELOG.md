@@ -4,7 +4,12 @@ All notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-16
+
 ### Changes
+
+- Verifiers can report structured `blocking_findings`. Passing results with blockers are rejected. LoopX verifier prompts explain how to record assertions for negative tests. Existing receipts without the optional field remain valid.
+- `orch run create` accepts `--effort` for Claude, Pi and AGY. Set `effort` or `effort_by_model` under `defaults.agents.<role>` to configure defaults. Dry runs show the planned level and its source. Claude researcher runs now default to `high` and can request `xhigh` explicitly.
 
 - claude implementer / verifier / researcher runs whose turn ends normally in text only, without any result attempt, are continued in the same session inside the same run (same plan, one added user message naming the missing `orch.result/<role>/v1` JSON and telling a blocked worker to report the block in it), at most `ORCH_AUTO_CONTINUE_MAX` times (default 2, `0` disables), before the repair round. Events `auto_continue` / `auto_continue_stopped`, marker `orch_auto_continue` in `native.jsonl` (usage evidence counts each segment), `auto_continue_max` in `--dry-run`. Why: in the runs of 2026-10-28..11-12, six claude runs (3 fable researchers, 3 opus implementers) ended on a progress report ("waiting for the reviewer sub-agent", "next message writes section 4") and the formatting-only repair round turned each into a `failed` result.
 - The researcher prompt gains a "write for a low-context reader" block (in Chinese, researcher only): the reader has not seen the research and must understand it to approve it, so conclusion first, no coined terms or abbreviations, short active sentences, paragraphs for connected ideas and lists only for parallel items.
