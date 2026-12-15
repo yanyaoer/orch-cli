@@ -13,7 +13,7 @@ import { configuredRoleEffort, EFFORT_LEVELS, orchLanguage, readOrchConfig, type
 
 import { CliError, assertKnownFlags, collectFlags, flagBool, flagString, printJson, readStdinText, type ParsedArgs } from "../cli.ts";
 import { createScratchCopies, parseScratchRequests, removeScratchCopies, resolveScratchRevs, scratchFingerprint, scratchRootPath, type ScratchRequest } from "../scratch.ts";
-import { buildPrompt, buildProviderExecutionPlan, builtinRunEffort, builtinRunModel, providerTakesEffort, roleHasEvidenceDir, runEvidenceDir, type ProviderExecutionPlan } from "../../drivers/driver-common.ts";
+import { buildPrompt, buildProviderExecutionPlan, builtinRunEffort, builtinRunModel, piThinking, providerTakesEffort, roleHasEvidenceDir, runEvidenceDir, type ProviderExecutionPlan } from "../../drivers/driver-common.ts";
 import { SEATBELT_ENGINE, sandboxPosture, sandboxRunIdentity, seatbeltUnsupportedReason } from "../../drivers/sandbox.ts";
 import { DEPRECATED_SANDBOX_REASON, warnDeprecated } from "../deprecation.ts";
 import { archivedIdempotency, formatTable, locateRun, looksStale, mrIdsForRepo, nonTerminalStates, orchCommand, readIdempotency, resolveMr, runId, runListRows, scanMrRuns, scanRunsRoot, stateDirectoryHint, statusState, type IdempotencyRecord } from "../run-store.ts";
@@ -22,8 +22,14 @@ function isProviderSessionMode(value: string): value is ProviderSessionMode {
   return value === "ephemeral" || value === "fresh_persistent" || value === "resume_exact";
 }
 
-function defaultProviderSessionMode(agent: AgentName): ProviderSessionMode {
-  return agent === "pi" || agent === "omp" || agent === "agy" ? "ephemeral" : "fresh_persistent";
+// pi implementer/verifier sessions persist so the driver can resume them in-run
+// after a transient model error, and `--resume-from` can continue them later
+// (a verifier that dies 40 min into the suites otherwise reruns from zero).
+// Other pi roles, omp and agy stay ephemeral. Legacy records without a mode
+// (providerSessionFromValue) keep the agent-only default.
+function defaultProviderSessionMode(agent: AgentName, role: string | null = null): ProviderSessionMode {
+  if (agent === "pi") return role === "implementer" || role === "verifier" ? "fresh_persistent" : "ephemeral";
+  return agent === "omp" || agent === "agy" ? "ephemeral" : "fresh_persistent";
 }
 
 function isUuid(value: string): boolean {
@@ -35,8 +41,8 @@ type ProviderSessionConfig = Pick<
   "provider_session_name" | "provider_session_id" | "provider_session_mode" | "model"
 >;
 
-function providerSessionConfig(args: ParsedArgs, agent: AgentName, defaultModel: string | null = null): ProviderSessionConfig {
-  const modeValue = flagString(args, "session-mode", defaultProviderSessionMode(agent));
+function providerSessionConfig(args: ParsedArgs, agent: AgentName, defaultModel: string | null = null, role: string | null = null): ProviderSessionConfig {
+  const modeValue = flagString(args, "session-mode", defaultProviderSessionMode(agent, role));
   if (!isProviderSessionMode(modeValue)) {
     throw new CliError("--session-mode must be ephemeral|fresh_persistent|resume_exact");
   }
@@ -251,11 +257,9 @@ function validateRunAgent(agent: AgentName, _role: RunRole): void {
   if (_role === "controller" && agent !== "claude") {
     throw new CliError("controller role only supports the claude agent");
   }
-  // agy (Antigravity CLI) has no read-only tool switch in print mode, so it only
-  // takes roles that may write: implementer and verifier.
-  if (agent === "agy" && _role !== "implementer" && _role !== "verifier") {
-    throw new CliError("agy only supports the implementer and verifier roles");
-  }
+  // agy takes every result role: read-only roles (reviewer, researcher) run
+  // under agy permission deny rules (drivers/driver-common.ts
+  // AGY_READ_ONLY_SETTINGS); the controller stays claude-only above.
 }
 
 const RUN_CREATE_FLAGS = [
@@ -471,7 +475,7 @@ export async function createRun(args: ParsedArgs): Promise<number> {
   // the per-agent default (defaults.models.<agent>), then the driver's built-in.
   const roleModel = agent === roleDefaults.agent ? roleDefaults.model : undefined;
   const configModel = roleModel ?? readOrchConfig().defaults?.models?.[agent] ?? null;
-  const providerSession = resume ? resume.session : providerSessionConfig(args, agent, configModel);
+  const providerSession = resume ? resume.session : providerSessionConfig(args, agent, configModel, role);
   const effort = resolveRunEffort(args, agent, role, roleDefaults, providerSession.model);
   const effortField = effort ? { effort } : {};
 
@@ -576,7 +580,7 @@ export async function createRun(args: ParsedArgs): Promise<number> {
       role,
       agent,
       model: effectiveSession.model,
-      effort: effort ?? (providerTakesEffort(agent) ? builtinRunEffort(agent, role) : null),
+      effort: agent === "pi" ? piThinking(specPreview, effectiveSession.model ?? "") : effort ?? builtinRunEffort(agent, role),
       effort_source: args.flags.has("effort") ? "flag" : effort ? "config" : providerTakesEffort(agent) ? "builtin" : "none",
       tag,
       provider_session_name: effectiveSession.provider_session_name,

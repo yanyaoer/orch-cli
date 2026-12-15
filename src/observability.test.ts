@@ -228,7 +228,8 @@ console.log(JSON.stringify({ type: "result", result: JSON.stringify(result(runId
   const pi = `#!/usr/bin/env bun
 ${common}
 const args = Bun.argv.slice(2);
-const expected = ["--model", "openai-codex/gpt-6-astra", "--thinking", "medium", "-p", "--mode", "json", "--no-session"];
+// implementer: pi sessions persist by default so the driver can resume them in-run.
+const expected = ["--model", "openai-codex/gpt-6-astra", "--thinking", "medium", "-p", "--mode", "json"];
 if (JSON.stringify(args) !== JSON.stringify(expected)) {
   console.error("unexpected pi argv: " + JSON.stringify(args));
   process.exit(13);
@@ -613,6 +614,31 @@ test("run create dry-run passes explicit model to the pi provider plan", async (
   expect(existsSync(stateHome)).toBe(false);
 });
 
+test("pi write roles default to a persistent session; read-only pi roles stay ephemeral; --session-mode wins", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-pi-session-default-"));
+  const worktree = realpathSync(mkdtempSync(join(root, "worktree-")));
+  await initGitWorktree(worktree);
+  const taskPath = join(root, "task.md");
+  writeFileSync(taskPath, "session default probe\n");
+  const env = { XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: join(root, "config") };
+  const plan = async (role: string, ...extra: string[]) => {
+    const result = await runOrch(["run", "create", "--mr", "7", "--role", role, "--agent", "pi", "--tag", `${role}-probe`, "--worktree", worktree, "--task", taskPath, "--dry-run", "--json", ...extra], env);
+    expect(result.exitCode).toBe(0);
+    return JSON.parse(result.stdout) as { provider_session_mode: string; provider_plan: { argv: string[] } };
+  };
+  for (const role of ["implementer", "verifier"]) {
+    const payload = await plan(role);
+    expect(payload.provider_session_mode).toBe("fresh_persistent");
+    expect(payload.provider_plan.argv).not.toContain("--no-session");
+  }
+  const reviewer = await plan("reviewer");
+  expect(reviewer.provider_session_mode).toBe("ephemeral");
+  expect(reviewer.provider_plan.argv).toContain("--no-session");
+  const forced = await plan("verifier", "--session-mode", "ephemeral");
+  expect(forced.provider_session_mode).toBe("ephemeral");
+  expect(forced.provider_plan.argv).toContain("--no-session");
+});
+
 test("run create resolves an omitted --mr from the task text, then the branch", async () => {
   const root = mkdtempSync(join(tmpdir(), "orch-mr-resolve-test-"));
   const stateHome = join(root, "state");
@@ -746,23 +772,23 @@ test("run create guards provider session chains: same-task tags only, max 3 runs
   expect(dry.stderr).toContain("already belongs to task tag");
 });
 
-test("run create takes agy only for write roles and accepts omp for any result role", async () => {
+test("run create takes agy for every result role but the controller and accepts omp for any result role", async () => {
   const root = mkdtempSync(join(tmpdir(), "orch-omp-role-test-"));
   const stateHome = join(root, "state");
   const worktree = realpathSync(mkdtempSync(join(root, "worktree-")));
   await initGitWorktree(worktree);
 
   const rejected = await runOrch(
-    ["run", "create", "--mr", "omp-role", "--role", "reviewer", "--agent", "agy", "--tag", "agy-review", "--worktree", worktree, "--dry-run"],
+    ["run", "create", "--mr", "omp-role", "--role", "controller", "--agent", "agy", "--tag", "agy-controller", "--worktree", worktree, "--dry-run"],
     { XDG_STATE_HOME: stateHome },
   );
   expect(rejected.exitCode).toBe(1);
-  expect(rejected.stderr).toContain("agy only supports the implementer and verifier roles");
+  expect(rejected.stderr).toContain("controller role only supports the claude agent");
   // CliError prints the message only, not a stack trace.
   expect(rejected.stderr).not.toContain("    at ");
   expect(existsSync(stateHome)).toBe(false);
 
-  for (const role of ["implementer", "verifier"]) {
+  for (const role of ["implementer", "verifier", "reviewer", "researcher"]) {
     const agy = await runOrch(
       ["run", "create", "--mr", "omp-role", "--role", role, "--agent", "agy", "--tag", `agy-${role}`, "--worktree", worktree, "--dry-run"],
       { XDG_STATE_HOME: stateHome },
@@ -2396,6 +2422,8 @@ test("run create resolves effort: --effort > config effort_by_model > config eff
   expect(await effortOf("verifier", "claude", ["--model", "claude-fable-5-2"])).toMatchObject({ effort: "high", source: "config", argv: "high" });
   expect(await effortOf("verifier", "pi")).toMatchObject({ effort: "medium", source: "config", argv: "medium" });
   expect(await effortOf("implementer", "agy")).toMatchObject({ effort: "low", source: "config", argv: "low" });
+  expect(await effortOf("verifier", "pi", ["--model", "deepseek-v4", "--effort", "low"])).toMatchObject({ effort: "high", source: "flag", argv: "high" });
+  expect(await effortOf("researcher", "agy", ["--effort", "high"])).toMatchObject({ effort: "high", source: "flag", argv: "high" });
   // Config effort leaves the idempotency key alone; an explicit --effort does not.
   const configured = await effortOf("researcher", "claude");
   expect(configured).toMatchObject({ effort: "high", source: "config", argv: "high" });

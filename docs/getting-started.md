@@ -77,9 +77,9 @@ resolves relative to your shell's current directory, not `--worktree`.
 | Role | Writes the worktree | Agents allowed | Typical use |
 |---|---|---|---|
 | `implementer` | yes (takes the worktree lock) | codex, claude, pi, omp, agy | land a change; rework via `--resume-from` |
-| `reviewer` | no | codex, claude, pi, omp | approve / request_changes with findings |
+| `reviewer` | no | codex, claude, pi, omp, agy | approve / request_changes with findings |
 | `verifier` | yes (must run tests) | codex, claude, pi, omp, agy | pass / fail against acceptance checks |
-| `researcher` | no, web allowed | codex, claude, omp, pi (omp/pi: no web) | recommendation, never code |
+| `researcher` | no, web allowed | codex, claude, omp, pi, agy (omp/pi: no web) | recommendation, never code |
 | `controller` | no, may call `orch` | claude only | `orch new` and `orch mailctl` drive this |
 
 ### The config
@@ -154,7 +154,7 @@ If you use pi or omp with a different provider, one `defaults.models.pi` or
 | `pi` | `openai-codex/gpt-6-astra` | `--thinking high`, always | no fallback chain |
 | `omp` | `openai-codex/gpt-6-astra` | `--thinking=high`, always | the quota fallback `google-antigravity/gemini-3.1-pro` rides a per-run overlay; a model outside that chain gets no overlay, so omp's own `retry.fallbackChains` in `~/.omp/agent/config.yml` governs |
 | `codex` | whatever `~/.codex/config.toml` sets | config.toml, except researcher forces `high` + web search | researcher pins `gpt-6-astra` unless `--model` |
-| `claude` | the CLI's default model | per role: implementer `medium`, verifier `low`, reviewer `high`, researcher `xhigh`, controller `medium` | reviewer pins `--model opus`, researcher `--model fable`; `--model` overrides both |
+| `claude` | the CLI's default model | per role: implementer `medium`, verifier `medium`, reviewer `high`, researcher `high`, controller `medium` | reviewer pins `--model opus`, researcher `--model fable`; `--model` overrides both |
 
 A `--model` value is passed through verbatim, so it must be in the format the
 selected CLI expects:

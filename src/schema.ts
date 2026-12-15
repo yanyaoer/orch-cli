@@ -37,11 +37,12 @@ function requireFields(obj: Record<string, unknown>, fields: string[]): string[]
 }
 
 function validateStringArray(obj: Record<string, unknown>, field: string, errors: string[]): void {
-  if (!array(obj[field])) {
+  const items = obj[field];
+  if (!array(items)) {
     errors.push(`${field} must be an array`);
     return;
   }
-  obj[field].forEach((item, index) => {
+  items.forEach((item, index) => {
     if (typeof item !== "string") errors.push(`${field}[${index}] must be a string`);
   });
 }
@@ -139,11 +140,12 @@ export function commandOutcome(item: { exit_code?: unknown; status?: unknown; ex
 // "completed". A genuine negative check there is written to exit 0 (`! cmd`),
 // and a red check is reported as failed with phase "before_change".
 function validateCommands(obj: Record<string, unknown>, field: string, errors: string[], negativeChecks = true): void {
-  if (!array(obj[field])) {
+  const items = obj[field];
+  if (!array(items)) {
     errors.push(`${field} must be an array`);
     return;
   }
-  obj[field].forEach((item, index) => {
+  items.forEach((item, index) => {
     if (!record(item)) {
       errors.push(`${field}[${index}] must be an object`);
       return;
@@ -237,11 +239,12 @@ function validateSuccessConsistency(obj: Record<string, unknown>, verdict: strin
 }
 
 function validateAcceptance(obj: Record<string, unknown>, field: string, errors: string[], evidenceAllowed: boolean): void {
-  if (!array(obj[field])) {
+  const items = obj[field];
+  if (!array(items)) {
     errors.push(`${field} must be an array`);
     return;
   }
-  obj[field].forEach((item, index) => {
+  items.forEach((item, index) => {
     if (!record(item)) {
       errors.push(`${field}[${index}] must be an object`);
       return;
@@ -255,11 +258,12 @@ function validateAcceptance(obj: Record<string, unknown>, field: string, errors:
 }
 
 function validateFindings(obj: Record<string, unknown>, field: string, errors: string[], blocking: boolean): void {
-  if (!array(obj[field])) {
+  const items = obj[field];
+  if (!array(items)) {
     errors.push(`${field} must be an array`);
     return;
   }
-  obj[field].forEach((item, index) => {
+  items.forEach((item, index) => {
     if (!record(item)) {
       errors.push(`${field}[${index}] must be an object`);
       return;
@@ -323,7 +327,7 @@ export const ROLE_RESULT_EXAMPLE: Record<RunRole, string> = {
   researcher:
     '{"schema":"orch.result/researcher/v1","run_id":"<run_id>","verdict":"completed|failed","summary":"...","recommendation":"...","alternatives":["..."],"sources":["https://..."],"open_questions":["..."],"risks":["..."]}',
   verifier:
-    '{"schema":"orch.result/verifier/v1","run_id":"<run_id>","verdict":"pass|fail","verifies_run_id":"<run id verified>","commands":[{"cmd":"...","exit_code":0,"status":"passed","summary":"..."},{"cmd":"<negative test>","exit_code":2,"expected_exit_code":2,"status":"passed","summary":"rejects bad input as expected"},{"cmd":"<optional check>","exit_code":null,"status":"skipped","optional":true,"summary":"not run: why"}],"acceptance":[{"id":"AC1","status":"met|unmet|skipped","evidence":"..."}],"non_blocking_findings":[{"severity":"nit|pre-existing","file":"path/one.ts:42","body":"optional; never changes the verdict"}]}',
+    '{"schema":"orch.result/verifier/v1","run_id":"<run_id>","verdict":"pass|fail","verifies_run_id":"<run id verified>","commands":[{"cmd":"...","exit_code":0,"status":"passed","summary":"..."},{"cmd":"<negative test>","exit_code":2,"expected_exit_code":2,"status":"passed","summary":"rejects bad input as expected"},{"cmd":"<optional check>","exit_code":null,"status":"skipped","optional":true,"summary":"not run: why"}],"acceptance":[{"id":"AC1","status":"met|unmet|skipped","evidence":"..."}],"blocking_findings":[],"non_blocking_findings":[{"severity":"nit|pre-existing","file":"path/one.ts:42","body":"optional; never changes the verdict"}]}',
 };
 
 // Provider-native strict JSON Schema per role (claude --json-schema, codex
@@ -359,6 +363,7 @@ function sCommand(negativeChecks: boolean): JsonSchema {
 }
 const S_ACCEPTANCE = sObject({ id: S_STRING, status: sEnum(["met", "unmet", "skipped"]), evidence: sNullable("string"), optional: sNullable("boolean") });
 
+const S_BLOCKING_FINDING = sObject({ id: S_STRING, severity: S_STRING, file: S_STRING, body: S_STRING });
 const S_NON_BLOCKING_FINDING = sObject({ id: sNullable("string"), severity: sNullable("string"), file: sNullable("string"), body: S_STRING });
 
 export function roleJsonSchema(role: RunRole): JsonSchema {
@@ -370,7 +375,7 @@ export function roleJsonSchema(role: RunRole): JsonSchema {
     return sObject({
       ...head,
       reviews_run_id: S_STRING,
-      blocking_findings: sArray(sObject({ id: S_STRING, severity: S_STRING, file: S_STRING, body: S_STRING })),
+      blocking_findings: sArray(S_BLOCKING_FINDING),
       non_blocking_findings: sArray(S_NON_BLOCKING_FINDING),
       suggested_tests: S_STRINGS,
     });
@@ -384,6 +389,7 @@ export function roleJsonSchema(role: RunRole): JsonSchema {
     verifies_run_id: S_STRING,
     commands: sArray(sCommand(true)),
     acceptance: sArray(S_ACCEPTANCE),
+    blocking_findings: sArray(S_BLOCKING_FINDING),
     non_blocking_findings: { type: ["array", "null"], items: S_NON_BLOCKING_FINDING },
   });
 }
@@ -449,6 +455,13 @@ export function validateRoleResult(role: RunRole, value: unknown): ValidationRes
     // A verifier's whole deliverable is evidence-backed checks; rejecting the
     // evidence field discarded an otherwise complete live result.
     validateAcceptance(obj, "acceptance", errors, true);
+    // Older v1 verifier receipts predate structured blockers.
+    if (obj.blocking_findings !== undefined) {
+      validateFindings(obj, "blocking_findings", errors, true);
+      if (obj.verdict === "pass" && array(obj.blocking_findings) && obj.blocking_findings.length > 0) {
+        errors.push("verifier pass cannot contain blocking_findings");
+      }
+    }
     // Optional, and deliberately outside the pass/fail consistency checks.
     if (obj.non_blocking_findings !== undefined) validateFindings(obj, "non_blocking_findings", errors, false);
     if (obj.verdict === "pass") {

@@ -19,7 +19,7 @@ permissions, model/effort tiers, result schemas — live in the CLI:
   [--workspace <id>]`: Fable drafts a validated plan, you confirm/amend it, then
   the resumed controller drives workers; persisted worker decisions determine success.
 - **Implement / review / verify / research one task** → `orch run create`
-  (agent = codex|claude|pi|omp|agy (agy: implementer/verifier only), role = implementer|reviewer|verifier|researcher).
+  (agent = codex|claude|pi|omp|agy (agy reviewer/researcher: deny-rule read-only), role = implementer|reviewer|verifier|researcher).
   Follow with `orch status` / `orch result`; record `orch decision`, then
   `orch mirror` it to the PR/MR. Dispatching a rework? `orch run create
   --resume-from <run_id> --task rework.md` keeps the worker's provider session
@@ -121,4 +121,4 @@ the same setting. Code, commands, file paths, and identifiers stay as-is.
 Strong model plans (via handoff-pro); tool-capable workers (codex / pi)
 execute; omp (gpt-6-astra at high thinking, quota fallback gemini-3.1-pro)
 covers review / research; claude escalates by role (reviewer opus/high, researcher
-fable/xhigh). orch orchestrates and keeps all run state auditable under XDG_STATE.
+fable/high). orch orchestrates and keeps all run state auditable under XDG_STATE.
